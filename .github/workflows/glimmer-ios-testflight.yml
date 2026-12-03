@@ -23,6 +23,12 @@ on:
         description: "Release in the game repo that holds ios-xcode.zip"
         required: true
         default: "ios-xcode-auto"
+      runner:
+        description: "Free standard macOS runner (larger runners are billed, so they are not offered)"
+        type: choice
+        required: true
+        default: macos-15
+        options: [macos-15, macos-15-intel, macos-26]
 
 permissions: {}
 
@@ -41,7 +47,7 @@ env:
 jobs:
   build:
     name: Xcode archive (signed) and upload to TestFlight
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     environment: glimmer-ios
     timeout-minutes: 90
 
