@@ -1,0 +1,294 @@
+name: Glimmer iOS TestFlight Build
+
+# Compiles Glimmer Mosaic's Unity-exported Xcode project into a SIGNED build and uploads it to
+# TestFlight. Same pattern as ios-testflight.yml (Cờ Metis): this public repo holds only the
+# workflow; the Xcode export and every log stay in a PRIVATE release of the game's own repo.
+#
+# Signing is Xcode's automatic (cloud-managed) signing, driven by an App Store Connect API key.
+# The archive is uploaded straight to App Store Connect; the signed .ipa never leaves the runner.
+# The job log on this page is public, so it only says whether each step passed.
+#
+# Secrets live in the environment "glimmer-ios" (deployments from main only), typed in by the
+# owner, never in a file:
+#   GLIMMER_REPO_TOKEN     fine-grained token for the game repo only, Contents: Read and write
+#   GLIMMER_ASC_KEY_ID     App Store Connect API key id (Team key "glimmer-pub-ci")
+#   GLIMMER_ASC_ISSUER_ID  App Store Connect API issuer id
+#   GLIMMER_ASC_KEY_P8     full text of AuthKey_<id>.p8, BEGIN/END lines included
+#   GLIMMER_APPLE_TEAM_ID  Apple team id
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release in the game repo that holds ios-xcode.zip"
+        required: true
+        default: "ios-xcode-auto"
+
+permissions: {}
+
+# Every workflow here that signs with the same Apple team shares this group: a run revokes the
+# development certificates that appeared while it ran, so two overlapping runs could revoke each
+# other's certificate.
+concurrency:
+  group: apple-team-signing
+  cancel-in-progress: false
+
+env:
+  APP_REPO: playmetisstudio/glimmer-mosaic
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  WORK: ${{ github.workspace }}/../glimmer-work
+
+jobs:
+  build:
+    name: Xcode archive (signed) and upload to TestFlight
+    runs-on: macos-15
+    environment: glimmer-ios
+    timeout-minutes: 90
+
+    steps:
+      - name: Check input and secrets
+        env:
+          GLIMMER_REPO_TOKEN: ${{ secrets.GLIMMER_REPO_TOKEN }}
+          GLIMMER_ASC_KEY_ID: ${{ secrets.GLIMMER_ASC_KEY_ID }}
+          GLIMMER_ASC_ISSUER_ID: ${{ secrets.GLIMMER_ASC_ISSUER_ID }}
+          GLIMMER_ASC_KEY_P8: ${{ secrets.GLIMMER_ASC_KEY_P8 }}
+          GLIMMER_APPLE_TEAM_ID: ${{ secrets.GLIMMER_APPLE_TEAM_ID }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^ios-xcode-[a-z0-9-]{1,40}$ ]]; then
+            echo "::error::release_tag must look like ios-xcode-auto."
+            exit 1
+          fi
+          MISSING=""
+          for NAME in GLIMMER_REPO_TOKEN GLIMMER_ASC_KEY_ID GLIMMER_ASC_ISSUER_ID GLIMMER_ASC_KEY_P8 GLIMMER_APPLE_TEAM_ID; do
+            if [ -z "${!NAME}" ]; then MISSING="$MISSING $NAME"; fi
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::Environment secrets not set:$MISSING (see the header of this workflow)."
+            exit 1
+          fi
+          mkdir -p "$WORK" "$RUNNER_TEMP/glimmer-key"
+          chmod 700 "$WORK" "$RUNNER_TEMP/glimmer-key"
+
+      - name: Download Xcode project
+        working-directory: ${{ env.WORK }}
+        env:
+          GH_TOKEN: ${{ secrets.GLIMMER_REPO_TOKEN }}
+        run: |
+          gh release download "$RELEASE_TAG" --repo "$APP_REPO" --pattern ios-xcode.zip > /dev/null 2>&1 \
+            || { echo "::error::ios-xcode.zip could not be downloaded from the private release."; exit 1; }
+          # Remove the previous run's logs so a failed run is never read with older logs.
+          ASSETS=$(gh release view "$RELEASE_TAG" --repo "$APP_REPO" --json assets --jq '.assets[].name')
+          for OLD in unzip.log pod-install.log xcodebuild-archive.log xcodebuild-export.log; do
+            if grep -qxF "$OLD" <<< "$ASSETS"; then
+              gh release delete-asset "$RELEASE_TAG" "$OLD" --repo "$APP_REPO" --yes > /dev/null 2>&1 || true
+            fi
+          done
+          if ! unzip -q ios-xcode.zip -d xcode > unzip.log 2>&1; then
+            echo "::error::ios-xcode.zip could not be unpacked: see unzip.log in the private release."
+            exit 1
+          fi
+          rm -f ios-xcode.zip
+          echo "Xcode project unpacked."
+
+      # App Store Connect accepts only builds made with the iOS 26 SDK or later (Xcode 26+).
+      - name: Select Xcode 26
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then
+            echo "::error::No Xcode 26 on this runner image; App Store Connect rejects older SDKs."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      # Pods are installed before the key file exists, so no pod script can read it.
+      - name: Install CocoaPods dependencies
+        working-directory: ${{ env.WORK }}/xcode
+        run: |
+          if [ -f Podfile ]; then
+            # The GMA plugin adds the git Specs source; cloning it takes ~12 min. The CDN has the same pods.
+            sed -i '' "/github.com\/CocoaPods\/Specs/d" Podfile
+            if pod install --repo-update > ../pod-install.log 2>&1; then
+              echo "pod install succeeded"
+            else
+              echo "::error::pod install failed: see pod-install.log in the private release."
+              exit 1
+            fi
+          else
+            echo "No Podfile in the export: building the bare Xcode project."
+          fi
+
+      - name: Write the App Store Connect key
+        env:
+          ASC_KEY_ID: ${{ secrets.GLIMMER_ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.GLIMMER_ASC_KEY_P8 }}
+        run: |
+          KEY_DIR="$RUNNER_TEMP/glimmer-key"
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8"
+          chmod 600 "$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8"
+          # Prints an App Store Connect API token (ES256 JWT, 15 min) for curl.
+          cat > "$KEY_DIR/asc-token.sh" <<'EOF'
+          set -euo pipefail
+          KEY_DIR="$RUNNER_TEMP/glimmer-key"
+          b64url() { base64 | tr -d '\n=' | tr '+/' '-_'; }
+          NOW=$(date +%s)
+          HEADER=$(printf '{"alg":"ES256","kid":"%s","typ":"JWT"}' "$ASC_KEY_ID" | b64url)
+          PAYLOAD=$(printf '{"iss":"%s","iat":%d,"exp":%d,"aud":"appstoreconnect-v1"}' \
+            "$ASC_ISSUER_ID" "$NOW" $((NOW + 900)) | b64url)
+          # openssl gives a DER signature; a JWT needs the raw 32-byte r and s, left-padded.
+          SIG=$(printf '%s.%s' "$HEADER" "$PAYLOAD" \
+            | openssl dgst -sha256 -sign "$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8" \
+            | openssl asn1parse -inform DER \
+            | awk -F: '/INTEGER/ { printf "%064s", $NF }' | tr ' ' '0' \
+            | xxd -r -p | b64url)
+          printf '%s.%s.%s\n' "$HEADER" "$PAYLOAD" "$SIG"
+          EOF
+
+      # Automatic signing makes a new Apple Development certificate on every fresh runner, and its
+      # private key dies with the runner. The ids present before the archive are kept so the
+      # revoke step removes only the certificates that appeared during this run.
+      - name: List development certificates
+        env:
+          ASC_KEY_ID: ${{ secrets.GLIMMER_ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.GLIMMER_ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          TOKEN=$(bash "$RUNNER_TEMP/glimmer-key/asc-token.sh")
+          if curl -sfg -H "Authorization: Bearer $TOKEN" \
+              "https://api.appstoreconnect.apple.com/v1/certificates?filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT&fields[certificates]=certificateType&limit=200" \
+              | jq -r '.data[].id' | sort > "$RUNNER_TEMP/dev-certs-before.txt"; then
+            echo "Development certificates before the archive: $(wc -l < "$RUNNER_TEMP/dev-certs-before.txt" | tr -d ' ')"
+          else
+            rm -f "$RUNNER_TEMP/dev-certs-before.txt"
+            echo "::warning::Could not list certificates; this run's development certificate will not be revoked."
+          fi
+
+      # DEVELOPMENT_TEAM and CODE_SIGN_STYLE are passed here so a Unity setting in the export
+      # cannot switch signing off or to another team.
+      - name: Archive (signed)
+        working-directory: ${{ env.WORK }}/xcode
+        env:
+          ASC_KEY_ID: ${{ secrets.GLIMMER_ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.GLIMMER_ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.GLIMMER_APPLE_TEAM_ID }}
+        run: |
+          if [ -d Unity-iPhone.xcworkspace ]; then
+            CONTAINER=(-workspace Unity-iPhone.xcworkspace)
+          else
+            CONTAINER=(-project Unity-iPhone.xcodeproj)
+          fi
+          xcodebuild \
+            "${CONTAINER[@]}" \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath ../GlimmerMosaic.xcarchive \
+            -derivedDataPath ../derived \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/glimmer-key/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            archive > ../xcodebuild-archive.log 2>&1 || true
+          if ! grep -q "ARCHIVE SUCCEEDED" ../xcodebuild-archive.log; then
+            echo "::error::Archive failed: see xcodebuild-archive.log in the private release."
+            exit 1
+          fi
+          echo "ARCHIVE SUCCEEDED"
+
+      - name: Export and upload to TestFlight
+        working-directory: ${{ env.WORK }}
+        env:
+          ASC_KEY_ID: ${{ secrets.GLIMMER_ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.GLIMMER_ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.GLIMMER_APPLE_TEAM_ID }}
+        run: |
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath GlimmerMosaic.xcarchive \
+            -exportOptionsPlist ExportOptions.plist \
+            -exportPath export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/glimmer-key/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            > xcodebuild-export.log 2>&1 || true
+          if ! grep -q "EXPORT SUCCEEDED" xcodebuild-export.log; then
+            echo "::error::Export or upload failed: see xcodebuild-export.log in the private release."
+            exit 1
+          fi
+          echo "Uploaded to App Store Connect; TestFlight processes it next."
+
+      # The upload is signed by the cloud-managed Distribution certificate, so revoking the
+      # development certificate the archive made does not touch the build.
+      - name: Revoke this run's development certificates
+        if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.GLIMMER_ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.GLIMMER_ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          BEFORE="$RUNNER_TEMP/dev-certs-before.txt"
+          if [ ! -f "$BEFORE" ] || [ ! -f "$RUNNER_TEMP/glimmer-key/asc-token.sh" ]; then
+            echo "No certificate list from before the archive: nothing revoked."
+            exit 0
+          fi
+          TOKEN=$(bash "$RUNNER_TEMP/glimmer-key/asc-token.sh")
+          if ! curl -sfg -H "Authorization: Bearer $TOKEN" \
+              "https://api.appstoreconnect.apple.com/v1/certificates?filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT&fields[certificates]=certificateType&limit=200" \
+              | jq -r '.data[].id' | sort > "$RUNNER_TEMP/dev-certs-after.txt"; then
+            echo "::warning::Could not list certificates; nothing revoked."
+            exit 0
+          fi
+          NEW=$(comm -13 "$BEFORE" "$RUNNER_TEMP/dev-certs-after.txt")
+          COUNT=$(printf '%s' "$NEW" | grep -c . || true)
+          # A run makes one or two; more means something else is creating them: leave them all.
+          if [ "$COUNT" -gt 2 ]; then
+            echo "::warning::$COUNT new development certificates; none revoked, check developer.apple.com."
+            exit 0
+          fi
+          for ID in $NEW; do
+            STATUS=$(curl -sg -o /dev/null -w '%{http_code}' -X DELETE \
+              -H "Authorization: Bearer $TOKEN" \
+              "https://api.appstoreconnect.apple.com/v1/certificates/$ID")
+            if [ "$STATUS" != "204" ]; then echo "::warning::A certificate could not be revoked (HTTP $STATUS)."; fi
+          done
+          echo "Development certificates made by this run: $COUNT"
+
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/glimmer-key" "$RUNNER_TEMP"/dev-certs-*.txt
+
+      - name: Upload build logs to the private release
+        if: always()
+        working-directory: ${{ env.WORK }}
+        env:
+          GH_TOKEN: ${{ secrets.GLIMMER_REPO_TOKEN }}
+        run: |
+          for LOG in unzip.log pod-install.log xcodebuild-archive.log xcodebuild-export.log; do
+            # -s: a release does not accept an empty file.
+            if [ -s "$LOG" ]; then
+              gh release upload "$RELEASE_TAG" "$LOG" --repo "$APP_REPO" --clobber > /dev/null 2>&1 \
+                || echo "::warning::$LOG could not be uploaded."
+            fi
+          done
+
+      - name: Wipe the work folder
+        if: always()
+        run: rm -rf "$WORK"

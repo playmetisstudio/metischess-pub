@@ -19,6 +19,12 @@ on:
 
 permissions: {}
 
+# Shared with every workflow here that signs with the same Apple team (glimmer-ios-testflight.yml):
+# each run revokes the development certificates that appeared while it ran.
+concurrency:
+  group: apple-team-signing
+  cancel-in-progress: false
+
 env:
   CLIENT_REPO: playmetisstudio/metischess-client
   RELEASE_TAG: ${{ inputs.release_tag }}
