@@ -88,6 +88,8 @@ Needs an app build made after 2026-12-25; older builds ignore both. Add them to 
 | `news.tryBoard` | no | Adds the "DÙNG THỬ NGAY" button: `go-sang`, `mat-ong`, `go-huong`, `go-lim`, `da-via-he`, `rong-trang`, `thien-nga` | one of those |
 | `news.tryPieces` | no | The same for the pieces: `go-tram`, `kem`, `nga`, `son-son`, `go-son`, `kham-trai`, `men-lam` | one of those |
 
+- A `tryBoard` or `tryPieces` that the player's app does not have yet: no popup until they update (never a news about a board they cannot open).
+- The "+1 Sao" on the button is a server setting, not part of this file.
 - Remove `news` to stop it. Publish the picture first, then the JSON.
 - The popup waits for the update, maintenance and daily gift cards, and never shows in a match.
 
