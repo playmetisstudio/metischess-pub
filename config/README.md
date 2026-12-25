@@ -59,6 +59,38 @@ Rules
 - Stopping the server is still done separately (phone Shortcut / scheduler); this file only tells the players.
 - Needs an app build from 2026-11-10 or later; older builds ignore the object and say "mất kết nối" while the server is off.
 
+## News popup (`news`) and self-opening strip (`newsOpen`)
+
+Needs an app build made after 2026-12-25; older builds ignore both. Add them to `event-banner.json`, keeping the other fields.
+
+```json
+"newsOpen": true,
+"news": {
+  "id": "ban-da-1",
+  "title": "Bàn cờ Đá vỉa hè",
+  "body": "Bàn đá và quân gỗ sơn đã có trong game.\nBạn dùng thử nhé!",
+  "image": "https://playmetisstudio.github.io/metischess-pub/config/news/ban-da.jpg",
+  "start": "2026-12-28T08:00:00+07:00",
+  "end": "2027-01-04T00:00:00+07:00",
+  "tryBoard": "da-via-he",
+  "tryPieces": "go-son"
+}
+```
+
+| Field | Required | Meaning | Limit |
+|---|---|---|---|
+| `newsOpen` | no | `true`: the Tin mới strip is open when the menu opens. The player can still fold it | true / false |
+| `news.id` | yes | Names this news. Each phone shows an id once; **a new id shows the popup again** | ≤ 40 characters |
+| `news.title` | yes | One line | ≤ 30 characters |
+| `news.body` | yes | The text; `\n` starts a new line | ≤ 300 characters |
+| `news.image` | no | HTTPS address of a PNG or JPG, any proportions. Aim for about 300 KB, 900 px wide | ≤ 3 MB |
+| `news.start`, `news.end` | no | Shown only between them; without `+07:00` read as Vietnam time. **An unreadable date means no popup** | — |
+| `news.tryBoard` | no | Adds the "DÙNG THỬ NGAY" button: `go-sang`, `mat-ong`, `go-huong`, `go-lim`, `da-via-he`, `rong-trang`, `thien-nga` | one of those |
+| `news.tryPieces` | no | The same for the pieces: `go-tram`, `kem`, `nga`, `son-son`, `go-son`, `kham-trai`, `men-lam` | one of those |
+
+- Remove `news` to stop it. Publish the picture first, then the JSON.
+- The popup waits for the update, maintenance and daily gift cards, and never shows in a match.
+
 # config/menu-scene.json
 
 The painted courtyard behind the top half of the main menu (main-menu.md Rule 10d). Changing the
