@@ -5,5 +5,13 @@
     "Liên kết tài khoản nhận ngay 50 Sao",
     "Trong thời gian khuyến mại, luyện tập hoàn toàn miễn phí",
     "Ghép trận với bạn bè qua Bluetooth"
-  ]
+  ],
+  "news": {
+    "id": "ban-da-1",
+    "title": "Bàn cờ Đá vỉa hè",
+    "body": "Bàn đá và quân gỗ sơn đã có trong game.\nDùng thử để nhận +1 Sao nhé!",
+    "image": "https://playmetisstudio.github.io/metischess-pub/config/news/ban-da.jpg",
+    "tryBoard": "da-via-he",
+    "tryPieces": "go-son"
+  }
 }
