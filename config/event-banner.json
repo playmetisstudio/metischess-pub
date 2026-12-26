@@ -6,6 +6,11 @@
     "Trong thời gian khuyến mại, luyện tập hoàn toàn miễn phí",
     "Ghép trận với bạn bè qua Bluetooth"
   ],
+  "maintenance": {
+    "start": "2026-12-26T17:30:00+07:00",
+    "end": "2026-12-26T17:45:00+07:00",
+    "reason": "Nâng cấp máy chủ"
+  },
   "news": {
     "id": "ban-da-1",
     "title": "Bàn cờ Đá vỉa hè",
