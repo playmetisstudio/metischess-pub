@@ -5,14 +5,5 @@
     "Liên kết tài khoản nhận ngay 50 Sao",
     "Trong thời gian khuyến mại, luyện tập hoàn toàn miễn phí",
     "Ghép trận với bạn bè qua Bluetooth"
-  ],
-  "news": {
-    "id": "nam-moi-2027",
-    "title": "Chúc mừng năm mới 2027!",
-    "body": "Tặng bạn 5 Sao mừng năm mới! Bấm nút đỏ bên dưới để nhận ngay.\nCờ Metis chúc bạn và gia đình mạnh khoẻ, bình an, ván nào cũng vui!\nQuân cờ sẽ đổi sang bộ Kem, đổi lại trong Cài đặt.",
-    "image": "https://playmetisstudio.github.io/metischess-pub/config/news/nam-moi-2027.jpg",
-    "start": "2027-01-01T00:00:00+07:00",
-    "end": "2027-01-04T00:00:00+07:00",
-    "tryPieces": "kem"
-  }
+  ]
 }
